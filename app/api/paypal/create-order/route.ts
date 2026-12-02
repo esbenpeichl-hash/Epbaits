@@ -1,0 +1,35 @@
+import {NextResponse} from "next/server";
+import {supabaseAdmin} from "@/lib/supabaseAdmin";
+export const runtime="nodejs";
+const base=()=>process.env.PAYPAL_MODE==="live"?"https://api-m.paypal.com":"https://api-m.sandbox.paypal.com";
+async function accessToken(){
+ const id=process.env.PAYPAL_CLIENT_ID,secret=process.env.PAYPAL_CLIENT_SECRET;
+ if(!id||!secret) throw new Error("PayPal ist noch nicht eingerichtet.");
+ const auth=Buffer.from(`${id}:${secret}`).toString("base64");
+ const r=await fetch(`${base()}/v1/oauth2/token`,{method:"POST",headers:{Authorization:`Basic ${auth}`,"Content-Type":"application/x-www-form-urlencoded"},body:"grant_type=client_credentials",cache:"no-store"});
+ const d=await r.json(); if(!r.ok) throw new Error(d.error_description||"PayPal-Anmeldung fehlgeschlagen."); return d.access_token as string;
+}
+export async function POST(req:Request){
+ try{
+  const {items}=await req.json();
+  if(!Array.isArray(items)||items.length===0) return NextResponse.json({error:"Warenkorb ist leer."},{status:400});
+  const ids=[...new Set(items.map((x:any)=>x.id))];
+  const {data,error}=await supabaseAdmin.from("products").select("id,name,price_cents,stock,active").in("id",ids);
+  if(error||!data) throw new Error("Produkte konnten nicht geladen werden.");
+  let total=0;
+  const lines=items.map((item:any)=>{
+   const p=data.find(x=>x.id===item.id);
+   if(!p||!p.active||!Number.isInteger(item.quantity)||item.quantity<1||item.quantity>p.stock) throw new Error("Ein Produkt ist nicht verfügbar oder der Bestand reicht nicht.");
+   total+=p.price_cents*item.quantity; return `${item.quantity} x ${p.name}`;
+  });
+  if(total<=0) throw new Error("Ungültiger Bestellbetrag.");
+  const token=await accessToken();
+  const site=process.env.NEXT_PUBLIC_SITE_URL;
+  if(!site) throw new Error("Shop-Adresse fehlt in der Konfiguration.");
+  const r=await fetch(`${base()}/v2/checkout/orders`,{method:"POST",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:JSON.stringify({intent:"CAPTURE",purchase_units:[{description:lines.join(", ").slice(0,127),amount:{currency_code:"EUR",value:(total/100).toFixed(2)}}],application_context:{brand_name:"EP BAITS",user_action:"PAY_NOW",shipping_preference:"GET_FROM_FILE",return_url:`${site}/?paypal=success`,cancel_url:`${site}/?paypal=cancel`}}),cache:"no-store"});
+  const order=await r.json(); if(!r.ok) throw new Error(order.message||"PayPal-Bestellung konnte nicht erstellt werden.");
+  const approve=order.links?.find((x:any)=>x.rel==="approve")?.href;
+  if(!approve) throw new Error("PayPal-Freigabelink fehlt.");
+  return NextResponse.json({url:approve});
+ }catch(e:any){return NextResponse.json({error:e.message||"PayPal-Checkout fehlgeschlagen."},{status:400});}
+}
