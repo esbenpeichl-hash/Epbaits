@@ -34,6 +34,6 @@ export async function POST(req:Request){
   const order=await r.json(); if(!r.ok) throw new Error(order.message||"PayPal-Bestellung konnte nicht erstellt werden.");
   const approve=order.links?.find((x:any)=>x.rel==="approve")?.href;
   if(!approve) throw new Error("PayPal-Freigabelink fehlt.");
-  return NextResponse.json({url:approve});
+  const saved=await supabaseAdmin.from("shop_orders").insert({paypal_id:order.id,items:items.map((i:any)=>({id:i.id,quantity:i.quantity,name:data.find(p=>p.id===i.id)?.name})),address,total_cents:total+shipping}); if(saved.error) throw new Error("Bestellung konnte nicht gespeichert werden."); return NextResponse.json({url:approve});
  }catch(e:any){return NextResponse.json({error:e.message||"PayPal-Checkout fehlgeschlagen."},{status:400});}
 }
